@@ -10,7 +10,7 @@
 
 ## Requirements
 
-Search works without any required environment variables.
+Set `ANNAS_SECRET_KEY` to search as a signed-in member on an official Anna's Archive mirror. Member search requires Lucky Librarian or higher. Without a key, searches use the public website and may be blocked by browser verification.
 
 Downloads require:
 
@@ -20,7 +20,13 @@ Downloads require:
 
 ## Setup
 
-Download the appropriate binary from [the GitHub Releases section](https://github.com/iosifache/annas-mcp/releases).
+Build this branch with Go 1.23.4 or later:
+
+```sh
+go build -o annas-mcp ./cmd/annas-mcp
+```
+
+On Windows, use `-o annas-mcp.exe`.
 
 If you plan to use the tool for its MCP server functionality, you need to integrate it into your MCP client. If you are using Claude Desktop, please consider the following example configuration:
 
@@ -40,11 +46,9 @@ If you plan to use the tool for its MCP server functionality, you need to integr
 
 The tool can be configured with environment variables. These variables can also be stored in an `.env` file in the folder containing the binary.
 
-### Download Environment Variables
+### Search and Download Environment Variables
 
-Downloads use:
-
-- `ANNAS_SECRET_KEY`: The Anna's Archive API key.
+- `ANNAS_SECRET_KEY`: The Anna's Archive secret key for member search and fast downloads.
 - `ANNAS_DOWNLOAD_PATH`: The path where the documents should be downloaded.
 
 ### Mirror Selection

@@ -2,6 +2,7 @@ package modes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -145,6 +146,9 @@ func ArticleSearchTool(ctx context.Context, cc *mcp.ServerSession, params *mcp.C
 				zap.String("doi", query),
 				zap.Error(err),
 			)
+			if !errors.Is(err, anna.ErrPaperNotFound) {
+				return nil, err
+			}
 			return &mcp.CallToolResultFor[any]{
 				Content: []mcp.Content{&mcp.TextContent{Text: "No paper found for DOI: " + query}},
 			}, nil

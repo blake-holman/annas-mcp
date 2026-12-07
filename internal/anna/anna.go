@@ -2,10 +2,8 @@ package anna
 
 import (
 	"fmt"
-	"net/url"
 
 	"strings"
-	"sync"
 	"time"
 
 	"encoding/json"
@@ -32,6 +30,8 @@ const (
 )
 
 var (
+	ErrPaperNotFound = errors.New("no paper found")
+
 	// Regex to sanitize filenames - removes dangerous characters
 	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 )
@@ -106,50 +106,18 @@ func sanitizeFilename(filename string) string {
 func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 	l := logger.GetLogger()
 
-	// Use mutex to protect concurrent slice access
-	var bookListMutex sync.Mutex
 	bookList := make([]*colly.HTMLElement, 0)
-
-	c := colly.NewCollector(
-		colly.Async(true),
-		// Set realistic User-Agent to avoid DDoS-Guard blocking
-		colly.UserAgent(BrowserUserAgent),
-	)
+	c := colly.NewCollector(colly.UserAgent(BrowserUserAgent))
 	c.SetRequestTimeout(timeout)
-
 	c.OnHTML("a[href^='/md5/']", func(e *colly.HTMLElement) {
-		// Only process the first link (the cover image link), not the duplicate title link
+		// The cover link precedes the duplicate title link.
 		if e.Attr("class") == "custom-a block mr-2 sm:mr-4 hover:opacity-80" {
-			bookListMutex.Lock()
 			bookList = append(bookList, e)
-			bookListMutex.Unlock()
 		}
 	})
-
-	c.OnRequest(func(r *colly.Request) {
-		l.Info("Visiting URL", zap.String("url", r.URL.String()))
-	})
-
-	// Add error handler
-	c.OnError(func(r *colly.Response, err error) {
-		status := 0
-		if r != nil {
-			status = r.StatusCode
-		}
-		l.Error("Search request failed",
-			zap.Int("statusCode", status),
-			zap.Error(err),
-		)
-	})
-
-	annasBaseURL := env.GetAnnasBaseURL()
-	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "book_any")
-
-	if err := c.Visit(fullURL); err != nil {
-		l.Error("Failed to visit search URL", zap.String("url", fullURL), zap.Error(err))
-		return nil, fmt.Errorf("failed to visit search URL: %w", err)
+	if err := visitSearch(c, query, "book_any", timeout); err != nil {
+		return nil, err
 	}
-	c.Wait()
 
 	bookListParsed := make([]*Book, 0)
 	for _, e := range bookList {
@@ -224,50 +192,18 @@ func FindBook(query string, timeout time.Duration) ([]*Book, error) {
 func FindArticle(query string, timeout time.Duration) ([]*Paper, error) {
 	l := logger.GetLogger()
 
-	// Use mutex to protect concurrent slice access
-	var paperListMutex sync.Mutex
 	paperList := make([]*colly.HTMLElement, 0)
-
-	c := colly.NewCollector(
-		colly.Async(true),
-		// Set realistic User-Agent to avoid DDoS-Guard blocking
-		colly.UserAgent(BrowserUserAgent),
-	)
+	c := colly.NewCollector(colly.UserAgent(BrowserUserAgent))
 	c.SetRequestTimeout(timeout)
-
 	c.OnHTML("a[href^='/md5/']", func(e *colly.HTMLElement) {
-		// Only process the first link (the cover image link), not the duplicate title link
+		// The cover link precedes the duplicate title link.
 		if e.Attr("class") == "custom-a block mr-2 sm:mr-4 hover:opacity-80" {
-			paperListMutex.Lock()
 			paperList = append(paperList, e)
-			paperListMutex.Unlock()
 		}
 	})
-
-	c.OnRequest(func(r *colly.Request) {
-		l.Info("Visiting URL", zap.String("url", r.URL.String()))
-	})
-
-	// Add error handler
-	c.OnError(func(r *colly.Response, err error) {
-		status := 0
-		if r != nil {
-			status = r.StatusCode
-		}
-		l.Error("Article search request failed",
-			zap.Int("statusCode", status),
-			zap.Error(err),
-		)
-	})
-
-	annasBaseURL := env.GetAnnasBaseURL()
-	fullURL := fmt.Sprintf(AnnasSearchEndpointFormat, annasBaseURL, url.QueryEscape(query), "journal")
-
-	if err := c.Visit(fullURL); err != nil {
-		l.Error("Failed to visit article search URL", zap.String("url", fullURL), zap.Error(err))
-		return nil, fmt.Errorf("failed to visit article search URL: %w", err)
+	if err := visitSearch(c, query, "journal", timeout); err != nil {
+		return nil, err
 	}
-	c.Wait()
 
 	paperListParsed := make([]*Paper, 0)
 	for _, e := range paperList {
@@ -475,29 +411,17 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 		}
 	})
 
-	searchCollector.OnError(func(r *colly.Response, err error) {
-		status := 0
-		if r != nil {
-			status = r.StatusCode
-		}
-		l.Error("SciDB search failed",
-			zap.String("doi", doi),
-			zap.Int("statusCode", status),
-			zap.Error(err),
-		)
-	})
-
 	scidbURL := fmt.Sprintf(AnnasSciDBEndpointFormat, annasBaseURL, doi)
 	paper.PageURL = scidbURL
 
 	l.Info("Looking up DOI", zap.String("url", scidbURL))
 
-	if err := searchCollector.Visit(scidbURL); err != nil {
+	if err := visitArchivePage(searchCollector, scidbURL, timeout); err != nil {
 		return nil, fmt.Errorf("failed to lookup DOI: %w", err)
 	}
 
 	if paper.Hash == "" {
-		return nil, fmt.Errorf("no paper found for DOI: %s", doi)
+		return nil, fmt.Errorf("%w for DOI: %s", ErrPaperNotFound, doi)
 	}
 
 	// Phase 2: Visit /md5/HASH to get paper details.
@@ -545,14 +469,10 @@ func LookupDOI(doi string, timeout time.Duration) (*Paper, error) {
 		}
 	})
 
-	detailCollector.OnError(func(r *colly.Response, err error) {
-		l.Warn("Failed to fetch paper details", zap.String("hash", paper.Hash), zap.Error(err))
-	})
-
 	md5URL := fmt.Sprintf("https://%s/md5/%s", annasBaseURL, paper.Hash)
 	l.Info("Fetching paper details", zap.String("url", md5URL))
 
-	if err := detailCollector.Visit(md5URL); err != nil {
+	if err := visitArchivePage(detailCollector, md5URL, timeout); err != nil {
 		l.Warn("Failed to visit paper detail page", zap.Error(err))
 		// Non-fatal: we still have the hash for downloading
 	}
